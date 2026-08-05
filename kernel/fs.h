@@ -24,9 +24,10 @@ struct superblock
 
 #define FSMAGIC 0x10203040
 
-#define NDIRECT 12
+#define NDIRECT 11
 #define NINDIRECT (BSIZE / sizeof(uint))
-#define MAXFILE (NDIRECT + NINDIRECT)
+#define NNINDIRECT ((BSIZE / sizeof(uint)) * NINDIRECT)
+#define MAXFILE (NDIRECT + NINDIRECT + NNINDIRECT)
 
 // On-disk inode structure
 struct dinode

@@ -24,7 +24,7 @@
 #define min(a, b) ((a) < (b) ? (a) : (b))
 // there should be one superblock per disk device, but we run with
 // only one device
-struct superblock sb; 
+struct superblock sb;
 
 // Read the super block.
 static void
@@ -185,7 +185,7 @@ struct
 void iinit()
 {
   int i = 0;
-  
+
   initlock(&itable.lock, "itable");
   for (i = 0; i < NINODE; i++)
   {
@@ -427,6 +427,48 @@ bmap(struct inode *ip, uint bn)
     brelse(bp);
     return addr;
   }
+  bn -= NINDIRECT;
+
+  if (bn < NNINDIRECT)
+  {
+    // Load double indirect block, allocating if necessary.
+    if ((addr = ip->addrs[NDIRECT + 1]) == 0)
+    {
+      addr = balloc(ip->dev);
+      if (addr == 0)
+        return 0;
+      ip->addrs[NDIRECT + 1] = addr;
+    }
+    bp = bread(ip->dev, addr);
+    a = (uint *)bp->data;
+    // a holds the data of the double indirect block, meaning the block of indirect blocks
+    if ((addr = a[bn / NINDIRECT]) == 0)
+    {
+      addr = balloc(ip->dev);
+      if (addr == 0)
+      {
+        brelse(bp);
+        return 0;
+      }
+      a[bn / NINDIRECT] = addr;
+      log_write(bp); // *************
+    }
+    brelse(bp);
+    bp = bread(ip->dev, addr);
+    a = (uint *)bp->data;
+    // a is now a pointer to the data of an indirect block
+    if ((addr = a[bn % NINDIRECT]) == 0)
+    {
+      addr = balloc(ip->dev);
+      if (addr)
+      {
+        a[bn % NINDIRECT] = addr;
+        log_write(bp);
+      }
+    }
+    brelse(bp);
+    return addr;
+  }
 
   panic("bmap: out of range");
 }
@@ -437,7 +479,9 @@ void itrunc(struct inode *ip)
 {
   int i, j;
   struct buf *bp;
+  struct buf *bp2;
   uint *a;
+  uint *b;
 
   for (i = 0; i < NDIRECT; i++)
   {
@@ -460,6 +504,25 @@ void itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  if (ip->addrs[NDIRECT + 1])
+  {
+    bp = bread(ip->dev, ip->addrs[NDIRECT + 1]);
+    a = (uint *)bp->data;
+    for (i = 0; i < NNINDIRECT / NINDIRECT; i++)
+    {
+      bp2 = bread(ip->dev, a[i]);
+      b = (uint *)bp2->data;
+      for (j = 0; j < NINDIRECT; j++)
+      {
+        if (b[j])
+          bfree(ip->dev, b[j]);
+      }
+      brelse(bp2);
+    }
+    brelse(bp);
+    bfree(ip->dev, ip->addrs[NDIRECT + 1]);
   }
 
   ip->size = 0;
