@@ -256,7 +256,7 @@ create(char *path, short type, short major, short minor)
   if((ip = dirlookup(dp, name, 0)) != 0){
     iunlockput(dp);
     ilock(ip);
-    if(type == T_FILE && (ip->type == T_FILE || ip->type == T_DEVICE))
+    if((type == T_FILE && (ip->type == T_FILE || ip->type == T_DEVICE)) || (type == T_SYMLINK && (ip->type == T_FILE || ip->type == T_SYMLINK)))
       return ip;
     iunlockput(ip);
     return 0;
@@ -308,7 +308,7 @@ sys_open(void)
   int fd, omode;
   struct file *f;
   struct inode *ip;
-  int n;
+  int n, recurse_symlink;
 
   argint(1, &omode);
   if((n = argstr(0, path, MAXPATH)) < 0)
@@ -328,6 +328,30 @@ sys_open(void)
       return -1;
     }
     ilock(ip);
+
+    recurse_symlink = 0;
+    while (ip->type == T_SYMLINK && !(omode & O_NOFOLLOW) && recurse_symlink <= 10)
+    {
+      recurse_symlink++;
+
+      readi(ip, 0, (uint64)path, 0, MAXPATH);
+
+      iunlockput(ip); // release previous
+      if((ip = namei(path)) == 0)
+      {
+        end_op();
+        return -1;
+      }
+      ilock(ip);
+
+    }
+    if (recurse_symlink > 10)
+    {
+      iunlockput(ip);
+      end_op();
+      return -1;
+    }
+
     if(ip->type == T_DIR && omode != O_RDONLY){
       iunlockput(ip);
       end_op();
@@ -501,5 +525,47 @@ sys_pipe(void)
     fileclose(wf);
     return -1;
   }
+  return 0;
+}
+
+uint64
+sys_symlink(void)
+{
+  char symto[MAXPATH];
+  char symlink_store_path[MAXPATH];
+  struct inode *ip;
+  int i, r, n1, n2, to_write;
+  to_write = 0;
+
+  if((n1 = argstr(0, symto, MAXPATH)) < 0)
+    return -1;
+
+  if((n2 = argstr(1, symlink_store_path, MAXPATH)) < 0)
+    return -1;
+
+  begin_op();
+
+  ip = create(symlink_store_path, T_SYMLINK, 0, 0);
+    if(ip == 0){
+      end_op();
+      return -1;
+    }
+
+
+  i = 0;
+  while(i < n1){
+    to_write = n1 - i;
+
+    r = writei(ip, 0, (uint64)(symto + i), 0, to_write);
+
+    if(r != n1){
+      // error from writei
+      break;
+    }
+    i += r;
+  }
+  
+  iunlockput(ip);
+  end_op();
   return 0;
 }
